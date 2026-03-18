@@ -49,7 +49,11 @@ class UsedGoodsUseCase(BaseUseCase):
     def format_alert(self, listing: RawListing, score: DealScore) -> str:
         tags_str = " ".join(f"#{tag}" for tag in score.tags) if score.tags else ""
         price = f"{listing.price:,}원"
-        market = f"{score.market_price_estimate:,}원" if score.market_price_estimate else "추정 불가"
+        market = (
+            f"{score.market_price_estimate:,}원"
+            if score.market_price_estimate
+            else "추정 불가"
+        )
         discount = f"-{score.discount_rate:.0%}" if score.discount_rate > 0 else ""
         platform = self.platform_names.get(listing.platform, listing.platform)
         risk = {"low": "🟢", "medium": "🟡", "high": "🔴"}.get(score.risk_level, "⚪")

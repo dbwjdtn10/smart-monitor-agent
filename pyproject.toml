@@ -1,6 +1,6 @@
 [project]
 name = "smart-monitor-agent"
-version = "0.2.0"
+version = "0.3.0"
 description = "AI 에이전트 기반 리서치/모니터링 봇 — 중고거래, 채용공고, 해외직구 가격추적"
 requires-python = ">=3.12"
 dependencies = [
@@ -35,3 +35,9 @@ testpaths = ["tests"]
 [tool.ruff]
 target-version = "py312"
 line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM"]
+
+[tool.ruff.format]
+quote-style = "double"

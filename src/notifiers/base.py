@@ -23,7 +23,11 @@ class BaseNotifier(ABC):
         """기본 알림 메시지 포맷 (유즈케이스별 format_alert이 우선)"""
         tags_str = " ".join(f"#{tag}" for tag in score.tags) if score.tags else ""
         price_formatted = f"{listing.price:,}원"
-        market_price = f"{score.market_price_estimate:,}원" if score.market_price_estimate else "추정 불가"
+        market_price = (
+            f"{score.market_price_estimate:,}원"
+            if score.market_price_estimate
+            else "추정 불가"
+        )
         discount = f"-{score.discount_rate:.0%}" if score.discount_rate > 0 else ""
         risk_emoji = {"low": "🟢", "medium": "🟡", "high": "🔴"}.get(score.risk_level, "⚪")
 

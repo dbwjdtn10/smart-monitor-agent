@@ -1,10 +1,10 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 
 from src.analyzers.deal_scorer import DealScore
 from src.crawlers.base import RawListing
-from src.storage.models import Listing, UserFilter
+from src.storage.models import Listing
 from src.storage.repository import Repository
 
 
@@ -26,7 +26,7 @@ def make_listing(**kwargs) -> RawListing:
         "description": "테스트 설명",
         "url": "https://example.com",
         "location": "서울",
-        "posted_at": datetime.now(timezone.utc),
+        "posted_at": datetime.now(UTC),
     }
     defaults.update(kwargs)
     return RawListing(**defaults)

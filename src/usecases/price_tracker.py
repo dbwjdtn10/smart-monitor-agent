@@ -1,9 +1,9 @@
 """유즈케이스: 해외직구 가격 추적"""
 
 from src.analyzers.deal_scorer import DealScore
-from src.crawlers.base import BaseCrawler, RawListing
-from src.crawlers.amazon import AmazonCrawler
 from src.crawlers.aliexpress import AliExpressCrawler
+from src.crawlers.amazon import AmazonCrawler
+from src.crawlers.base import BaseCrawler, RawListing
 from src.usecases.base import BaseUseCase
 
 
@@ -47,7 +47,11 @@ class PriceTrackerUseCase(BaseUseCase):
     def format_alert(self, listing: RawListing, score: DealScore) -> str:
         tags_str = " ".join(f"#{tag}" for tag in score.tags) if score.tags else ""
         price = f"${listing.price / 100:,.2f}" if listing.price > 0 else "가격 확인 필요"
-        domestic = f"{score.market_price_estimate:,}원" if score.market_price_estimate else "국내가 미상"
+        domestic = (
+            f"{score.market_price_estimate:,}원"
+            if score.market_price_estimate
+            else "국내가 미상"
+        )
         discount = f"-{score.discount_rate:.0%}" if score.discount_rate > 0 else ""
         platform = self.platform_names.get(listing.platform, listing.platform)
         risk = {"low": "🟢", "medium": "🟡", "high": "🔴"}.get(score.risk_level, "⚪")

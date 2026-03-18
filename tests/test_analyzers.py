@@ -1,6 +1,4 @@
-from datetime import datetime, timedelta, timezone
-
-import pytest
+from datetime import UTC, datetime, timedelta
 
 from src.analyzers.dedup import DedupFilter
 from src.analyzers.signal_detector import SignalDetector
@@ -46,7 +44,7 @@ class TestSignalDetectorDefault:
     def test_fresh_listing(self):
         listing = make_listing(
             title="PS5 팝니다",
-            posted_at=datetime.now(timezone.utc) - timedelta(minutes=10),
+            posted_at=datetime.now(UTC) - timedelta(minutes=10),
         )
         result = self.detector.detect_signals(listing)
         assert result["is_fresh"] is True
@@ -55,7 +53,7 @@ class TestSignalDetectorDefault:
     def test_old_listing(self):
         listing = make_listing(
             title="PS5 팝니다",
-            posted_at=datetime.now(timezone.utc) - timedelta(hours=2),
+            posted_at=datetime.now(UTC) - timedelta(hours=2),
         )
         result = self.detector.detect_signals(listing)
         assert result["is_fresh"] is False
@@ -69,7 +67,7 @@ class TestSignalDetectorDefault:
         listing = make_listing(
             title="닌텐도 스위치 OLED 미개봉 급처분",
             description="출국 때문에 급히 팝니다 택포",
-            posted_at=datetime.now(timezone.utc) - timedelta(minutes=5),
+            posted_at=datetime.now(UTC) - timedelta(minutes=5),
         )
         result = self.detector.detect_signals(listing)
         assert result["signal_score"] >= 50

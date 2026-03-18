@@ -12,6 +12,7 @@ from telegram.ext import (
 )
 
 from src.config import settings
+from src.health import HealthCheck
 from src.storage.repository import Repository
 
 logger = structlog.get_logger()
@@ -23,8 +24,9 @@ SET_KEYWORDS, SET_MAX_PRICE, SET_DISCOUNT, SET_LOCATIONS = range(4)
 class TelegramCommandHandler:
     """Telegram 봇 명령어 처리"""
 
-    def __init__(self, repo: Repository):
+    def __init__(self, repo: Repository, health: HealthCheck | None = None):
         self.repo = repo
+        self.health = health
 
     def register(self, app: Application) -> None:
         """핸들러 등록"""
@@ -32,6 +34,7 @@ class TelegramCommandHandler:
         app.add_handler(CommandHandler("start", self.cmd_start))
         app.add_handler(CommandHandler("help", self.cmd_help))
         app.add_handler(CommandHandler("status", self.cmd_status))
+        app.add_handler(CommandHandler("health", self.cmd_health))
         app.add_handler(CommandHandler("myfilter", self.cmd_myfilter))
         app.add_handler(CommandHandler("enable", self.cmd_enable))
         app.add_handler(CommandHandler("disable", self.cmd_disable))
@@ -42,10 +45,18 @@ class TelegramCommandHandler:
         conv_handler = ConversationHandler(
             entry_points=[CommandHandler("setfilter", self.filter_start)],
             states={
-                SET_KEYWORDS: [MessageHandler(filters.TEXT & ~filters.COMMAND, self.filter_keywords)],
-                SET_MAX_PRICE: [MessageHandler(filters.TEXT & ~filters.COMMAND, self.filter_max_price)],
-                SET_DISCOUNT: [MessageHandler(filters.TEXT & ~filters.COMMAND, self.filter_discount)],
-                SET_LOCATIONS: [MessageHandler(filters.TEXT & ~filters.COMMAND, self.filter_locations)],
+                SET_KEYWORDS: [
+                    MessageHandler(filters.TEXT & ~filters.COMMAND, self.filter_keywords)
+                ],
+                SET_MAX_PRICE: [
+                    MessageHandler(filters.TEXT & ~filters.COMMAND, self.filter_max_price)
+                ],
+                SET_DISCOUNT: [
+                    MessageHandler(filters.TEXT & ~filters.COMMAND, self.filter_discount)
+                ],
+                SET_LOCATIONS: [
+                    MessageHandler(filters.TEXT & ~filters.COMMAND, self.filter_locations)
+                ],
             },
             fallbacks=[CommandHandler("cancel", self.filter_cancel)],
         )
@@ -85,7 +96,7 @@ class TelegramCommandHandler:
 
     async def cmd_status(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         stats = await self.repo.get_listing_stats()
-        await update.message.reply_text(
+        msg = (
             "📊 봇 상태\n\n"
             f"📦 수집된 매물: {stats['total_listings']:,}개\n"
             f"🔍 AI 분석 완료: {stats['scored_listings']:,}개\n"
@@ -95,6 +106,15 @@ class TelegramCommandHandler:
             f"🔑 키워드: {settings.target_keywords}\n"
             f"📍 지역: {settings.crawl_regions}"
         )
+        if self.health:
+            msg += f"\n\n{self.health.format_status_message()}"
+        await update.message.reply_text(msg)
+
+    async def cmd_health(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self.health:
+            await update.message.reply_text("⚠️ 헬스체크 정보를 사용할 수 없습니다.")
+            return
+        await update.message.reply_text(self.health.format_status_message())
 
     async def cmd_myfilter(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         chat_id = str(update.effective_chat.id)
@@ -109,7 +129,11 @@ class TelegramCommandHandler:
         keywords = ", ".join(user_filter.keywords) if user_filter.keywords else "없음"
         locations = ", ".join(user_filter.locations) if user_filter.locations else "전체"
         max_price = f"{user_filter.max_price:,}원" if user_filter.max_price else "제한 없음"
-        discount = f"{user_filter.min_discount_rate:.0%}" if user_filter.min_discount_rate else "제한 없음"
+        discount = (
+            f"{user_filter.min_discount_rate:.0%}"
+            if user_filter.min_discount_rate
+            else "제한 없음"
+        )
         status = "✅ 활성" if user_filter.is_active else "⏸️ 비활성"
 
         await update.message.reply_text(
@@ -134,7 +158,9 @@ class TelegramCommandHandler:
         chat_id = str(update.effective_chat.id)
         success = await self.repo.toggle_user_filter(chat_id, active=False)
         if success:
-            await update.message.reply_text("⏸️ 알림이 비활성화되었습니다. /enable 으로 다시 켤 수 있습니다.")
+            await update.message.reply_text(
+                "⏸️ 알림이 비활성화되었습니다. /enable 으로 다시 켤 수 있습니다."
+            )
         else:
             await update.message.reply_text("❌ 필터가 없습니다.")
 
@@ -223,16 +249,16 @@ class TelegramCommandHandler:
         chat_id = str(update.effective_chat.id)
         text = update.message.text.strip()
 
-        if text == "0":
-            locations = []
-        else:
-            locations = [loc.strip() for loc in text.split(",") if loc.strip()]
+        locations = (
+            [] if text == "0"
+            else [loc.strip() for loc in text.split(",") if loc.strip()]
+        )
 
         keywords = context.user_data.get("filter_keywords", [])
         max_price = context.user_data.get("filter_max_price")
         min_discount = context.user_data.get("filter_discount")
 
-        user_filter = await self.repo.save_user_filter(
+        await self.repo.save_user_filter(
             chat_id=chat_id,
             keywords=keywords,
             max_price=max_price,

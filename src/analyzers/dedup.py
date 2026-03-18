@@ -27,10 +27,7 @@ class DedupFilter:
 
         # 2. 콘텐츠 해시 기반 체크 (크로스 플랫폼 중복)
         content_hash = self.compute_hash(listing)
-        if content_hash in self._seen_hashes:
-            return True
-
-        return False
+        return content_hash in self._seen_hashes
 
     def mark_seen(self, listing: RawListing) -> None:
         """매물을 확인됨으로 표시"""

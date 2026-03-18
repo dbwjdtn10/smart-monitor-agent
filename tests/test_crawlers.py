@@ -1,6 +1,4 @@
-from datetime import datetime, timezone
-
-import pytest
+from datetime import UTC, datetime
 
 from src.crawlers.base import BaseCrawler, RawListing
 
@@ -16,7 +14,7 @@ class TestRawListing:
             url="https://www.daangn.com/articles/123",
             images=["https://example.com/img.jpg"],
             location="서울 강남구",
-            posted_at=datetime.now(timezone.utc),
+            posted_at=datetime.now(UTC),
             seller_info={"trades": 15, "rating": 4.5},
         )
         assert listing.id == "danggeun_123"

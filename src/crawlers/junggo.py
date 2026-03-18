@@ -1,10 +1,13 @@
 import asyncio
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import structlog
+from playwright.async_api import TimeoutError as PlaywrightTimeout
 from playwright.async_api import async_playwright
 
+from src.config import settings
 from src.crawlers.base import BaseCrawler, RawListing
+from src.exceptions import CrawlerBlockedError, CrawlerTimeoutError
 
 logger = structlog.get_logger()
 
@@ -16,8 +19,8 @@ class JunggoCrawler(BaseCrawler):
     base_url = "https://web.joongna.com"
     search_url = "https://web.joongna.com/search"
 
-    def __init__(self, request_delay: float = 3.0):
-        self.request_delay = request_delay
+    def __init__(self, request_delay: float | None = None):
+        self.request_delay = request_delay or settings.crawler_request_delay
 
     async def fetch_listings(self, keyword: str, region: str = "") -> list[RawListing]:
         """중고나라에서 키워드 기반 매물 목록 수집"""
@@ -39,7 +42,7 @@ class JunggoCrawler(BaseCrawler):
                 url = f"{self.search_url}/{keyword}"
                 logger.info("junggo.crawl_start", keyword=keyword, url=url)
 
-                await page.goto(url, wait_until="networkidle", timeout=30000)
+                await page.goto(url, wait_until="networkidle", timeout=settings.crawler_timeout_ms)
                 await asyncio.sleep(self.request_delay)
 
                 # 매물 카드 수집
@@ -49,7 +52,7 @@ class JunggoCrawler(BaseCrawler):
 
                 logger.info("junggo.cards_found", count=len(cards))
 
-                for card in cards[:20]:
+                for card in cards[:settings.max_listings_per_crawl]:
                     try:
                         listing = await self._parse_card(card)
                         if listing:
@@ -60,8 +63,15 @@ class JunggoCrawler(BaseCrawler):
 
                 await browser.close()
 
+        except PlaywrightTimeout as e:
+            raise CrawlerTimeoutError("junggo", f"페이지 로드 타임아웃: {e}") from e
+        except CrawlerTimeoutError:
+            raise
         except Exception as e:
-            logger.error("junggo.crawl_error", error=str(e))
+            error_msg = str(e).lower()
+            if "captcha" in error_msg or "blocked" in error_msg or "403" in error_msg:
+                raise CrawlerBlockedError("junggo", f"접근 차단: {e}") from e
+            logger.error("junggo.crawl_error", error=str(e), error_type=type(e).__name__)
 
         logger.info("junggo.crawl_done", keyword=keyword, count=len(listings))
         return listings
@@ -100,6 +110,6 @@ class JunggoCrawler(BaseCrawler):
             url=full_url,
             images=[image_url] if image_url else [],
             location="",
-            posted_at=datetime.now(timezone.utc),
+            posted_at=datetime.now(UTC),
             seller_info={},
         )

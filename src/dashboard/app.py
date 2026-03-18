@@ -14,6 +14,7 @@ def run_async(coro):
         loop = asyncio.get_event_loop()
         if loop.is_running():
             import concurrent.futures
+
             with concurrent.futures.ThreadPoolExecutor() as pool:
                 return pool.submit(asyncio.run, coro).result()
         return loop.run_until_complete(coro)
@@ -23,9 +24,13 @@ def run_async(coro):
 
 @st.cache_resource
 def get_repo():
-    repo = Repository()
-    run_async(repo.init_db())
-    return repo
+    try:
+        repo = Repository()
+        run_async(repo.init_db())
+        return repo
+    except Exception as e:
+        st.error(f"데이터베이스 연결 실패: {e}")
+        return None
 
 
 def main():
@@ -38,6 +43,9 @@ def main():
     st.title("🤖 AI 모니터링/알림 에이전트 대시보드")
 
     repo = get_repo()
+    if repo is None:
+        st.warning("데이터베이스에 연결할 수 없습니다. 설정을 확인하세요.")
+        st.stop()
 
     # ── 사이드바: 모드 선택 ──
     with st.sidebar:
@@ -48,12 +56,17 @@ def main():
             "모니터링 모드",
             options=list(mode_options.keys()),
             format_func=lambda x: mode_options[x],
-            index=list(mode_options.keys()).index(settings.bot_mode)
-            if settings.bot_mode in mode_options else 0,
+            index=(
+                list(mode_options.keys()).index(settings.bot_mode)
+                if settings.bot_mode in mode_options
+                else 0
+            ),
         )
 
         usecase = get_usecase(selected_mode)
-        st.caption(f"크롤러: {', '.join(c.platform for c in usecase.get_crawlers())}")
+        st.caption(
+            f"크롤러: {', '.join(c.platform for c in usecase.get_crawlers())}"
+        )
         st.caption(f"기본 키워드: {', '.join(usecase.default_keywords)}")
 
         st.divider()
@@ -67,7 +80,16 @@ def main():
             st.rerun()
 
     # ── 통계 카드 ──
-    stats = run_async(repo.get_listing_stats())
+    try:
+        stats = run_async(repo.get_listing_stats())
+    except Exception as e:
+        st.error(f"통계 조회 실패: {e}")
+        stats = {
+            "total_listings": 0,
+            "scored_listings": 0,
+            "notified_listings": 0,
+            "avg_deal_score": 0,
+        }
 
     col1, col2, col3, col4 = st.columns(4)
     col1.metric("📦 수집", f"{stats['total_listings']:,}")
@@ -82,7 +104,11 @@ def main():
 
     with tab1:
         st.subheader(f"🏆 {usecase.name} — TOP 딜")
-        top_deals = run_async(repo.get_top_deals(limit=20))
+        try:
+            top_deals = run_async(repo.get_top_deals(limit=20))
+        except Exception as e:
+            st.error(f"인기 딜 조회 실패: {e}")
+            top_deals = []
 
         if not top_deals:
             st.info("아직 분석된 매물이 없습니다.")
@@ -99,7 +125,9 @@ def main():
                     color = "🟡"
 
                 platform_names = usecase.platform_names
-                platform_display = platform_names.get(deal.platform, deal.platform)
+                platform_display = platform_names.get(
+                    deal.platform, deal.platform
+                )
 
                 with st.container(border=True):
                     c1, c2, c3, c4 = st.columns([4, 2, 2, 1])
@@ -109,31 +137,53 @@ def main():
                     c4.markdown(f"{color} **{score}점**")
 
                     dc1, dc2, dc3 = st.columns(3)
-                    dc1.caption(f"📍 {deal.location or '미상'} | {platform_display}")
+                    dc1.caption(
+                        f"📍 {deal.location or '미상'} | {platform_display}"
+                    )
                     if deal.market_price_estimate:
-                        dc2.caption(f"시세 약 {deal.market_price_estimate:,}")
-                    risk_map = {"low": "🟢 낮음", "medium": "🟡 보통", "high": "🔴 높음"}
-                    dc3.caption(f"리스크: {risk_map.get(deal.risk_level or '', '⚪')}")
+                        dc2.caption(
+                            f"시세 약 {deal.market_price_estimate:,}"
+                        )
+                    risk_map = {
+                        "low": "🟢 낮음",
+                        "medium": "🟡 보통",
+                        "high": "🔴 높음",
+                    }
+                    dc3.caption(
+                        f"리스크: {risk_map.get(deal.risk_level or '', '⚪')}"
+                    )
 
                     if deal.tags and isinstance(deal.tags, list):
-                        st.caption(" ".join(f"`#{t}`" for t in deal.tags))
+                        st.caption(
+                            " ".join(f"`#{t}`" for t in deal.tags)
+                        )
 
-                    st.link_button("🔗 바로가기", deal.url, use_container_width=False)
+                    st.link_button(
+                        "🔗 바로가기", deal.url, use_container_width=False
+                    )
 
     with tab2:
         st.subheader("📋 최근 수집 매물")
 
         filter_col1, filter_col2 = st.columns(2)
-        all_platforms = ["전체"] + [c.platform for c in usecase.get_crawlers()]
+        all_platforms = ["전체"] + [
+            c.platform for c in usecase.get_crawlers()
+        ]
         platform_filter = filter_col1.selectbox("플랫폼", all_platforms)
         score_filter = filter_col2.slider("최소 스코어", 0, 100, 0)
 
-        recent = run_async(repo.get_recent_listings(limit=50))
+        try:
+            recent = run_async(repo.get_recent_listings(limit=50))
+        except Exception as e:
+            st.error(f"매물 조회 실패: {e}")
+            recent = []
 
         if platform_filter != "전체":
             recent = [r for r in recent if r.platform == platform_filter]
         if score_filter > 0:
-            recent = [r for r in recent if (r.deal_score or 0) >= score_filter]
+            recent = [
+                r for r in recent if (r.deal_score or 0) >= score_filter
+            ]
 
         if not recent:
             st.info("조건에 맞는 매물이 없습니다.")
@@ -145,7 +195,11 @@ def main():
                     "제목": listing.title[:40],
                     "가격": f"{listing.price:,}",
                     "스코어": listing.deal_score or "-",
-                    "할인율": f"-{listing.discount_rate:.0%}" if listing.discount_rate else "-",
+                    "할인율": (
+                        f"-{listing.discount_rate:.0%}"
+                        if listing.discount_rate
+                        else "-"
+                    ),
                     "리스크": listing.risk_level or "-",
                     "지역": listing.location or "-",
                     "알림": "✅" if listing.notified else "❌",
@@ -154,21 +208,43 @@ def main():
 
     with tab3:
         st.subheader("🔔 등록된 유저 필터")
-        filters = run_async(repo.get_active_filters())
+        try:
+            filters = run_async(repo.get_active_filters())
+        except Exception as e:
+            st.error(f"필터 조회 실패: {e}")
+            filters = []
 
         if not filters:
-            st.info("등록된 유저 필터가 없습니다. Telegram에서 /setfilter 로 설정하세요.")
+            st.info(
+                "등록된 유저 필터가 없습니다."
+                " Telegram에서 /setfilter 로 설정하세요."
+            )
         else:
             for f in filters:
                 with st.container(border=True):
                     fc1, fc2 = st.columns([3, 1])
-                    keywords = ", ".join(f.keywords) if f.keywords else "없음"
-                    fc1.markdown(f"**Chat ID**: `{f.telegram_chat_id}`")
-                    fc2.markdown("✅ 활성" if f.is_active else "⏸️ 비활성")
+                    keywords = (
+                        ", ".join(f.keywords) if f.keywords else "없음"
+                    )
+                    fc1.markdown(
+                        f"**Chat ID**: `{f.telegram_chat_id}`"
+                    )
+                    fc2.markdown(
+                        "✅ 활성" if f.is_active else "⏸️ 비활성"
+                    )
+
+                    max_price = (
+                        f"{f.max_price:,}" if f.max_price else "제한없음"
+                    )
+                    min_disc = (
+                        f"{f.min_discount_rate:.0%}"
+                        if f.min_discount_rate
+                        else "제한없음"
+                    )
                     st.caption(
                         f"🔑 키워드: {keywords} | "
-                        f"💰 최대가격: {f'{f.max_price:,}' if f.max_price else '제한없음'} | "
-                        f"📉 최소할인: {f'{f.min_discount_rate:.0%}' if f.min_discount_rate else '제한없음'}"
+                        f"💰 최대가격: {max_price} | "
+                        f"📉 최소할인: {min_disc}"
                     )
 
 

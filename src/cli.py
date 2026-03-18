@@ -6,15 +6,11 @@ import sys
 
 import structlog
 
+from src.exceptions import BotError, ConfigurationError, CrawlerError
+from src.logging_config import setup_logging
 from src.usecases import USECASE_REGISTRY
 
-structlog.configure(
-    processors=[
-        structlog.processors.TimeStamper(fmt="iso"),
-        structlog.processors.add_log_level,
-        structlog.dev.ConsoleRenderer(),
-    ]
-)
+setup_logging(log_level="WARNING")
 
 logger = structlog.get_logger()
 
@@ -36,7 +32,11 @@ async def cmd_crawl(args):
 
     for crawler in targets:
         print(f"🔍 [{crawler.platform}] '{args.keyword}' 크롤링 시작...")
-        listings = await crawler.fetch_listings(args.keyword, args.region)
+        try:
+            listings = await crawler.fetch_listings(args.keyword, args.region)
+        except CrawlerError as e:
+            print(f"  ❌ 크롤링 실패: {e}")
+            continue
 
         print(f"  📦 수집: {len(listings)}개\n")
         for i, listing in enumerate(listings, 1):
@@ -74,8 +74,8 @@ async def cmd_analyze(args):
     if not args.skip_ai:
         scorer = DealScorer(mode=args.mode)
         print("🤖 Gemini AI 분석 중...")
-        score = await scorer.score(listing)
-        print(f"\n📊 AI 분석 결과:")
+        score = await scorer.score_safe(listing)
+        print("\n📊 AI 분석 결과:")
         print(f"   종합 점수: {score.score}/100")
         print(f"   시세 추정: {score.market_price_estimate:,}")
         print(f"   할인율: {score.discount_rate:.0%}")
@@ -91,9 +91,11 @@ async def cmd_pipeline(args):
     bot = MonitoringBot(mode=args.mode)
     await bot.init()
     print(f"🚀 [{bot.usecase.name}] 파이프라인 1회 실행...\n")
-    await bot.run_pipeline()
-    await bot.shutdown()
-    print("\n✅ 파이프라인 완료")
+    try:
+        await bot.run_pipeline()
+        print("\n✅ 파이프라인 완료")
+    finally:
+        await bot.shutdown()
 
 
 async def cmd_stats(args):
@@ -101,25 +103,31 @@ async def cmd_stats(args):
     from src.storage.repository import Repository
 
     repo = Repository()
-    await repo.init_db()
-    stats = await repo.get_listing_stats()
+    try:
+        await repo.init_db()
+        stats = await repo.get_listing_stats()
 
-    print("📊 DB 통계")
-    print(f"   수집 매물: {stats['total_listings']:,}개")
-    print(f"   분석 완료: {stats['scored_listings']:,}개")
-    print(f"   알림 발송: {stats['notified_listings']:,}개")
-    print(f"   평균 스코어: {stats['avg_deal_score']}/100")
+        print("📊 DB 통계")
+        print(f"   수집 매물: {stats['total_listings']:,}개")
+        print(f"   분석 완료: {stats['scored_listings']:,}개")
+        print(f"   알림 발송: {stats['notified_listings']:,}개")
+        print(f"   평균 스코어: {stats['avg_deal_score']}/100")
 
-    if args.top:
-        top = await repo.get_top_deals(limit=args.top)
-        if top:
-            print(f"\n🏆 TOP {args.top} 딜:")
-            for i, deal in enumerate(top, 1):
-                score = deal.deal_score or 0
-                discount = f"-{deal.discount_rate:.0%}" if deal.discount_rate else ""
-                print(f"   {i}. [{score}점] {deal.title[:40]} | {deal.price:,} {discount}")
-
-    await repo.close()
+        if args.top:
+            top = await repo.get_top_deals(limit=args.top)
+            if top:
+                print(f"\n🏆 TOP {args.top} 딜:")
+                for i, deal in enumerate(top, 1):
+                    score = deal.deal_score or 0
+                    discount = (
+                        f"-{deal.discount_rate:.0%}" if deal.discount_rate else ""
+                    )
+                    print(
+                        f"   {i}. [{score}점] {deal.title[:40]}"
+                        f" | {deal.price:,} {discount}"
+                    )
+    finally:
+        await repo.close()
 
 
 async def cmd_modes(args):
@@ -139,15 +147,22 @@ async def cmd_modes(args):
 async def cmd_dashboard(args):
     """Streamlit 대시보드 실행"""
     import subprocess
+
     subprocess.run([
-        sys.executable, "-m", "streamlit", "run",
+        sys.executable,
+        "-m",
+        "streamlit",
+        "run",
         "src/dashboard/app.py",
-        "--server.port", str(args.port),
+        "--server.port",
+        str(args.port),
     ])
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="AI 모니터링/알림 에이전트 CLI")
+    parser = argparse.ArgumentParser(
+        description="AI 모니터링/알림 에이전트 CLI"
+    )
     subparsers = parser.add_subparsers(dest="command", help="명령어")
 
     # modes
@@ -155,22 +170,30 @@ def parse_args():
 
     # crawl
     p_crawl = subparsers.add_parser("crawl", help="수동 크롤링")
-    p_crawl.add_argument("--mode", "-m", default="used_goods", choices=AVAILABLE_MODES)
+    p_crawl.add_argument(
+        "--mode", "-m", default="used_goods", choices=AVAILABLE_MODES
+    )
     p_crawl.add_argument("--platform", "-p", default="", help="특정 플랫폼만")
     p_crawl.add_argument("--keyword", "-k", required=True, help="검색 키워드")
     p_crawl.add_argument("--region", "-r", default="", help="지역")
 
     # analyze
     p_analyze = subparsers.add_parser("analyze", help="수동 AI 분석")
-    p_analyze.add_argument("--mode", "-m", default="used_goods", choices=AVAILABLE_MODES)
+    p_analyze.add_argument(
+        "--mode", "-m", default="used_goods", choices=AVAILABLE_MODES
+    )
     p_analyze.add_argument("--title", "-t", required=True, help="제목")
     p_analyze.add_argument("--price", type=int, required=True, help="가격")
     p_analyze.add_argument("--description", "-d", default="", help="설명")
-    p_analyze.add_argument("--skip-ai", action="store_true", help="AI 분석 건너뛰기")
+    p_analyze.add_argument(
+        "--skip-ai", action="store_true", help="AI 분석 건너뛰기"
+    )
 
     # pipeline
     p_pipeline = subparsers.add_parser("pipeline", help="파이프라인 1회 실행")
-    p_pipeline.add_argument("--mode", "-m", default="used_goods", choices=AVAILABLE_MODES)
+    p_pipeline.add_argument(
+        "--mode", "-m", default="used_goods", choices=AVAILABLE_MODES
+    )
 
     # stats
     p_stats = subparsers.add_parser("stats", help="DB 통계")
@@ -200,7 +223,20 @@ def main():
         "dashboard": cmd_dashboard,
     }
 
-    asyncio.run(command_map[args.command](args))
+    try:
+        asyncio.run(command_map[args.command](args))
+    except ConfigurationError as e:
+        print(f"\n❌ 설정 오류: {e}")
+        sys.exit(1)
+    except BotError as e:
+        print(f"\n❌ 실행 오류: {e}")
+        sys.exit(1)
+    except KeyboardInterrupt:
+        print("\n⏹️ 중단됨")
+    except Exception as e:
+        print(f"\n❌ 예상치 못한 오류: {type(e).__name__}: {e}")
+        logger.error("cli.error", error=str(e), error_type=type(e).__name__)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

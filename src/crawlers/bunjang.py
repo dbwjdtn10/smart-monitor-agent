@@ -1,9 +1,11 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import httpx
 import structlog
 
+from src.config import settings
 from src.crawlers.base import BaseCrawler, RawListing
+from src.exceptions import CrawlerBlockedError, CrawlerTimeoutError
 
 logger = structlog.get_logger()
 
@@ -15,8 +17,8 @@ class BunjangCrawler(BaseCrawler):
     base_url = "https://www.bunjang.co.kr"
     api_url = "https://api.bunjang.co.kr/api"
 
-    def __init__(self, request_delay: float = 2.0):
-        self.request_delay = request_delay
+    def __init__(self, request_delay: float | None = None):
+        self.request_delay = request_delay or settings.crawler_request_delay
 
     async def fetch_listings(self, keyword: str, region: str = "") -> list[RawListing]:
         """번개장터 API로 매물 목록 수집"""
@@ -60,8 +62,19 @@ class BunjangCrawler(BaseCrawler):
                         logger.warning("bunjang.parse_error", error=str(e))
                         continue
 
+        except httpx.TimeoutException as e:
+            logger.error("bunjang.timeout", error=str(e))
+            raise CrawlerTimeoutError("bunjang", f"API 응답 타임아웃: {e}") from e
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code == 403:
+                raise CrawlerBlockedError("bunjang", f"접근 차단 (403): {e}") from e
+            if e.response.status_code == 429:
+                raise CrawlerBlockedError("bunjang", f"요청 제한 (429): {e}") from e
+            logger.error("bunjang.http_error", status=e.response.status_code, error=str(e))
+        except (CrawlerTimeoutError, CrawlerBlockedError):
+            raise
         except Exception as e:
-            logger.error("bunjang.crawl_error", error=str(e))
+            logger.error("bunjang.crawl_error", error=str(e), error_type=type(e).__name__)
 
         logger.info("bunjang.crawl_done", keyword=keyword, count=len(listings))
         return listings
@@ -85,9 +98,9 @@ class BunjangCrawler(BaseCrawler):
         posted_at = None
         if update_time:
             try:
-                posted_at = datetime.fromtimestamp(int(update_time), tz=timezone.utc)
+                posted_at = datetime.fromtimestamp(int(update_time), tz=UTC)
             except (ValueError, TypeError):
-                posted_at = datetime.now(timezone.utc)
+                posted_at = datetime.now(UTC)
 
         return RawListing(
             id=f"bunjang_{pid}",
@@ -98,7 +111,7 @@ class BunjangCrawler(BaseCrawler):
             url=f"{self.base_url}/product/{pid}",
             images=[product_image] if product_image else [],
             location=location,
-            posted_at=posted_at or datetime.now(timezone.utc),
+            posted_at=posted_at or datetime.now(UTC),
             seller_info={
                 "uid": item.get("uid", ""),
                 "status": item.get("status", ""),

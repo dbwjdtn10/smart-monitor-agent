@@ -2,8 +2,8 @@
 
 from src.analyzers.deal_scorer import DealScore
 from src.crawlers.base import BaseCrawler, RawListing
-from src.crawlers.wanted import WantedCrawler
 from src.crawlers.saramin import SaraminCrawler
+from src.crawlers.wanted import WantedCrawler
 from src.usecases.base import BaseUseCase
 
 
@@ -47,7 +47,11 @@ class JobPostingUseCase(BaseUseCase):
     def format_alert(self, listing: RawListing, score: DealScore) -> str:
         tags_str = " ".join(f"#{tag}" for tag in score.tags) if score.tags else ""
         salary = f"{listing.price:,}만원" if listing.price > 0 else "회사 내규"
-        market = f"{score.market_price_estimate:,}만원" if score.market_price_estimate else "시장 평균"
+        market = (
+            f"{score.market_price_estimate:,}만원"
+            if score.market_price_estimate
+            else "시장 평균"
+        )
         platform = self.platform_names.get(listing.platform, listing.platform)
         risk = {"low": "🟢", "medium": "🟡", "high": "🔴"}.get(score.risk_level, "⚪")
 

@@ -1,10 +1,13 @@
 import structlog
 from telegram import Bot
+from telegram.error import RetryAfter, TimedOut
 
 from src.analyzers.deal_scorer import DealScore
 from src.config import settings
 from src.crawlers.base import RawListing
+from src.exceptions import TelegramSendError
 from src.notifiers.base import BaseNotifier
+from src.utils.retry import async_retry
 
 logger = structlog.get_logger()
 
@@ -24,6 +27,11 @@ class TelegramNotifier(BaseNotifier):
         text = message or self.format_deal_message(listing, score)
         return await self.send_text(text)
 
+    @async_retry(
+        max_retries=2,
+        base_delay=3.0,
+        retryable_exceptions=(RetryAfter, TimedOut, TelegramSendError),
+    )
     async def send_text(self, text: str) -> bool:
         try:
             await self.bot.send_message(
@@ -33,6 +41,8 @@ class TelegramNotifier(BaseNotifier):
             )
             logger.info("telegram.sent", chat_id=self.chat_id, length=len(text))
             return True
+        except (RetryAfter, TimedOut):
+            raise  # retry 대상 — 재시도
         except Exception as e:
             logger.error("telegram.send_error", error=str(e), chat_id=self.chat_id)
             return False

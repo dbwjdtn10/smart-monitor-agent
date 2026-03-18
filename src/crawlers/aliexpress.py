@@ -1,12 +1,15 @@
 """AliExpress 가격 크롤러 (Playwright 기반)"""
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import structlog
+from playwright.async_api import TimeoutError as PlaywrightTimeout
 from playwright.async_api import async_playwright
 
+from src.config import settings
 from src.crawlers.base import BaseCrawler, RawListing
+from src.exceptions import CrawlerBlockedError, CrawlerTimeoutError
 
 logger = structlog.get_logger()
 
@@ -18,8 +21,8 @@ class AliExpressCrawler(BaseCrawler):
     base_url = "https://www.aliexpress.com"
     search_url = "https://www.aliexpress.com/wholesale"
 
-    def __init__(self, request_delay: float = 3.0):
-        self.request_delay = request_delay
+    def __init__(self, request_delay: float | None = None):
+        self.request_delay = request_delay or settings.crawler_request_delay
 
     async def fetch_listings(self, keyword: str, region: str = "") -> list[RawListing]:
         listings: list[RawListing] = []
@@ -40,15 +43,18 @@ class AliExpressCrawler(BaseCrawler):
                 url = f"{self.search_url}?SearchText={keyword}&SortType=price_asc"
                 logger.info("aliexpress.crawl_start", keyword=keyword, url=url)
 
-                await page.goto(url, wait_until="networkidle", timeout=30000)
+                await page.goto(url, wait_until="networkidle", timeout=settings.crawler_timeout_ms)
                 await asyncio.sleep(self.request_delay)
 
-                cards = await page.query_selector_all(
-                    "[class*='search-item-card'], [class*='product-card'], .list--gallery--C2f2tvm a"
+                selectors = (
+                    "[class*='search-item-card'],"
+                    " [class*='product-card'],"
+                    " .list--gallery--C2f2tvm a"
                 )
+                cards = await page.query_selector_all(selectors)
                 logger.info("aliexpress.cards_found", count=len(cards))
 
-                for card in cards[:20]:
+                for card in cards[:settings.max_listings_per_crawl]:
                     try:
                         listing = await self._parse_card(card)
                         if listing:
@@ -58,8 +64,15 @@ class AliExpressCrawler(BaseCrawler):
 
                 await browser.close()
 
+        except PlaywrightTimeout as e:
+            raise CrawlerTimeoutError("aliexpress", f"페이지 로드 타임아웃: {e}") from e
+        except CrawlerTimeoutError:
+            raise
         except Exception as e:
-            logger.error("aliexpress.crawl_error", error=str(e))
+            error_msg = str(e).lower()
+            if "captcha" in error_msg or "blocked" in error_msg or "403" in error_msg:
+                raise CrawlerBlockedError("aliexpress", f"접근 차단: {e}") from e
+            logger.error("aliexpress.crawl_error", error=str(e), error_type=type(e).__name__)
 
         logger.info("aliexpress.crawl_done", keyword=keyword, count=len(listings))
         return listings
@@ -106,7 +119,7 @@ class AliExpressCrawler(BaseCrawler):
             url=full_url,
             images=[image_url] if image_url else [],
             location="CN",
-            posted_at=datetime.now(timezone.utc),
+            posted_at=datetime.now(UTC),
             seller_info={},
         )
 

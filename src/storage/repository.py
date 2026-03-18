@@ -1,8 +1,8 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import structlog
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from src.analyzers.deal_scorer import DealScore
 from src.config import settings
@@ -48,7 +48,7 @@ class Repository:
                 url=listing.url,
                 location=listing.location,
                 posted_at=listing.posted_at,
-                crawled_at=datetime.now(timezone.utc),
+                crawled_at=datetime.now(UTC),
             )
 
             if score:
@@ -81,7 +81,7 @@ class Repository:
                 db_listing.notified = True
                 notification = NotificationLog(
                     listing_id=listing_id,
-                    sent_at=datetime.now(timezone.utc),
+                    sent_at=datetime.now(UTC),
                     channel=channel,
                 )
                 session.add(notification)
@@ -195,14 +195,16 @@ class Repository:
         if user_filter.max_price and listing.price > user_filter.max_price:
             return False
 
-        if user_filter.min_discount_rate and listing.discount_rate:
-            if listing.discount_rate < user_filter.min_discount_rate:
-                return False
+        if (
+            user_filter.min_discount_rate
+            and listing.discount_rate
+            and listing.discount_rate < user_filter.min_discount_rate
+        ):
+            return False
 
         locations: list[str] = user_filter.locations or []
         if locations and listing.location:
-            if not any(loc in listing.location for loc in locations):
-                return False
+            return any(loc in listing.location for loc in locations)
 
         return True
 

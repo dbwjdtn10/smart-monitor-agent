@@ -14,10 +14,12 @@ class DiscordNotifier(BaseNotifier):
     def __init__(self, webhook_url: str):
         self.webhook_url = webhook_url
 
-    async def send_deal_alert(self, listing: RawListing, score: DealScore) -> bool:
+    async def send_deal_alert(
+        self, listing: RawListing, score: DealScore, message: str | None = None
+    ) -> bool:
         """급매 알림 발송"""
-        message = self.format_deal_message(listing, score)
-        return await self.send_text(message)
+        text = message or self.format_deal_message(listing, score)
+        return await self.send_text(text)
 
     async def send_text(self, text: str) -> bool:
         """텍스트 메시지 발송"""

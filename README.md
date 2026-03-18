@@ -21,14 +21,49 @@
 ## 🏗️ 아키텍처
 
 ```
-[스케줄러 (매 N분)] → [크롤러 (병렬)] → [중복 필터] → [시그널 탐지 (룰 기반)]
-                                                           ↓
-                                                    [AI 분석 (Gemini)]
-                                                           ↓
-                                              [DB 저장] → [유저 필터 매칭]
-                                                           ↓
-                                                    [Telegram 알림]
+                         ┌────────────────────────────────────────┐
+                         │          Startup Validation            │
+                         │  (config 검증 → fail-fast 종료)         │
+                         └──────────────┬─────────────────────────┘
+                                        ▼
+┌──────────────┐    ┌──────────────┐    ┌──────────────┐    ┌──────────────┐
+│  스케줄러     │───▶│  크롤러 (7개) │───▶│  중복 필터    │───▶│ 시그널 탐지   │
+│  APScheduler │    │  Playwright  │    │  ID + Hash   │    │  룰 기반     │
+│  (매 N분)    │    │  + httpx     │    │  DedupFilter │    │  패턴 매칭    │
+└──────────────┘    └──────────────┘    └──────────────┘    └──────┬───────┘
+                           │                                       │
+                    ┌──────┘──────────────────────────────┐        ▼
+                    │  에러 복구 계층                       │  ┌──────────────┐
+                    │  • CrawlerTimeoutError → 재시도      │  │  AI 분석      │
+                    │  • CrawlerBlockedError → 스킵        │  │  Gemini API   │
+                    │  • AIQuotaExceededError → 백오프     │  │  + Retry(3x)  │
+                    └─────────────────────────────────────┘  └──────┬───────┘
+                                                                    │
+       ┌─────────────────────────┬──────────────────────────────────┘
+       ▼                         ▼                         ▼
+┌──────────────┐    ┌──────────────┐    ┌──────────────────────────┐
+│  DB 저장      │    │ 유저 필터 매칭 │    │  Telegram 알림            │
+│  SQLAlchemy  │    │  키워드/가격   │    │  Admin + 매칭 유저         │
+│  + SQLite    │    │  /지역/할인율  │    │  + Retry(2x, backoff)    │
+└──────────────┘    └──────────────┘    └──────────────────────────┘
+       │
+       ▼
+┌──────────────────────────────────────────────────────────────────┐
+│  Health Check & Metrics                                          │
+│  • 파이프라인 성공률 추적 • 연속 실패 → DEGRADED/UNHEALTHY       │
+│  • /health 명령으로 실시간 확인 • 종료 시 최종 리포트             │
+└──────────────────────────────────────────────────────────────────┘
 ```
+
+### 적용 디자인 패턴
+
+| 패턴 | 적용 위치 | 설명 |
+|------|----------|------|
+| **Strategy** | `usecases/` | 모드별 크롤러/시그널/포맷을 교체 가능한 플러그인 |
+| **Repository** | `storage/repository.py` | DB 접근 로직을 비즈니스 로직과 분리 |
+| **Template Method** | `BaseCrawler`, `BaseNotifier` | 공통 인터페이스 + 플랫폼별 구현 |
+| **Decorator** | `@async_retry` | 횡단 관심사(재시도)를 투명하게 적용 |
+| **Observer** | Health Check | 파이프라인 이벤트를 메트릭으로 수집 |
 
 ### Strategy 패턴 기반 플러그인 시스템
 
@@ -50,7 +85,9 @@ class MyUseCase(BaseUseCase):
 | DB | SQLAlchemy + SQLite (async) |
 | Notification | Telegram Bot API |
 | Scheduler | APScheduler |
+| Logging | structlog (JSON/콘솔, 파일 로테이션) |
 | Dashboard | Streamlit |
+| CI/CD | GitHub Actions (lint + test + docker) |
 | Deploy | Docker |
 
 ## 📁 프로젝트 구조
@@ -58,7 +95,10 @@ class MyUseCase(BaseUseCase):
 ```
 src/
 ├── main.py                  # 엔트리포인트 + 파이프라인
-├── config.py                # 설정 관리 (pydantic-settings)
+├── config.py                # 설정 관리 (pydantic-settings) + 시작 검증
+├── exceptions.py            # 커스텀 예외 계층
+├── health.py                # 헬스체크 + 파이프라인 메트릭
+├── logging_config.py        # 프로덕션 로깅 (JSON/콘솔, 파일 로테이션)
 ├── cli.py                   # CLI 도구
 ├── telegram_commands.py     # Telegram 명령어 핸들러
 │
@@ -79,13 +119,16 @@ src/
 │   └── aliexpress.py        # AliExpress (Playwright)
 │
 ├── analyzers/               # AI 분석 모듈
-│   ├── deal_scorer.py       # Gemini 기반 가치 평가
+│   ├── deal_scorer.py       # Gemini 기반 가치 평가 + 재시도
 │   ├── signal_detector.py   # 룰 기반 시그널 탐지
 │   └── dedup.py             # 중복 필터링
 │
 ├── notifiers/               # 알림 모듈
-│   ├── telegram.py          # Telegram 봇
+│   ├── telegram.py          # Telegram 봇 + 재시도
 │   └── discord.py           # Discord 웹훅
+│
+├── utils/                   # 유틸리티
+│   └── retry.py             # Exponential backoff 데코레이터
 │
 ├── storage/                 # 데이터 저장
 │   ├── models.py            # SQLAlchemy 모델
@@ -142,14 +185,41 @@ python -m src.cli dashboard                           # 대시보드
 | `/myfilter` | 현재 필터 확인 |
 | `/enable` / `/disable` | 알림 켜기/끄기 |
 | `/top` | 인기 딜 TOP 5 |
-| `/status` | 봇 통계 |
+| `/status` | 봇 통계 + 파이프라인 메트릭 |
+| `/health` | 시스템 헬스체크 |
+
+## 🏗️ 엔지니어링 하이라이트
+
+- **커스텀 예외 계층** — `BotError` → `CrawlerError`/`AnalyzerError`/`NotifierError` 분기로 에러 복구 전략 차등 적용
+- **Exponential Backoff 재시도** — API 호출, Telegram 발송에 jitter 포함 지수 백오프 적용
+- **Health Check + 메트릭** — 파이프라인 성공률, 연속 실패 추적, HEALTHY/DEGRADED/UNHEALTHY 자동 전환
+- **Startup Validation** — 실행 전 필수 설정 6개 항목 사전 검증 (Fail-fast)
+- **프로덕션 로깅** — JSON/콘솔 포맷 환경별 분기, 10MB 로테이션, 에러 전용 로그 분리
+- **외부 프롬프트 관리** — `prompts/` 디렉토리에서 AI 프롬프트 로딩 (코드 변경 없이 프롬프트 교체 가능)
+- **CI/CD** — GitHub Actions로 ruff 린팅 + pytest 커버리지 + Docker 빌드 자동화
+- **설정 중앙화** — 타임아웃, 딜레이, 최대 건수 등 하드코딩 제거 → 환경변수 관리
 
 ## 🧪 테스트
 
 ```bash
 pip install -e ".[dev]"
-pytest tests/ -v    # 57개 테스트
+pytest tests/ -v              # 전체 테스트
+pytest tests/ -v --cov=src    # 커버리지 포함
 ```
+
+| 테스트 모듈 | 내용 |
+|-------------|------|
+| `test_pipeline.py` | 파이프라인 통합 테스트 (모킹) |
+| `test_health.py` | 헬스체크 + 메트릭 |
+| `test_retry.py` | Exponential backoff 재시도 |
+| `test_exceptions.py` | 예외 계층 상속 관계 |
+| `test_config.py` | 설정 검증 |
+| `test_analyzers.py` | 시그널 탐지 + 중복 필터링 |
+| `test_storage.py` | 저장소 CRUD + 필터 매칭 |
+| `test_usecases.py` | 유즈케이스 패턴 |
+| `test_crawlers.py` | 크롤러 베이스 클래스 |
+| `test_notifiers.py` | 알림 메시지 포맷 |
+| `test_telegram_commands.py` | Telegram 커맨드 |
 
 ## 📄 License
 

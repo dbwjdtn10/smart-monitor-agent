@@ -1,11 +1,13 @@
 """원티드 채용공고 크롤러 (API 기반)"""
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import httpx
 import structlog
 
+from src.config import settings
 from src.crawlers.base import BaseCrawler, RawListing
+from src.exceptions import CrawlerBlockedError, CrawlerTimeoutError
 
 logger = structlog.get_logger()
 
@@ -17,8 +19,8 @@ class WantedCrawler(BaseCrawler):
     base_url = "https://www.wanted.co.kr"
     api_url = "https://www.wanted.co.kr/api/v4/jobs"
 
-    def __init__(self, request_delay: float = 2.0):
-        self.request_delay = request_delay
+    def __init__(self, request_delay: float | None = None):
+        self.request_delay = request_delay or settings.crawler_request_delay
 
     async def fetch_listings(self, keyword: str, region: str = "") -> list[RawListing]:
         listings: list[RawListing] = []
@@ -59,8 +61,18 @@ class WantedCrawler(BaseCrawler):
                     except Exception as e:
                         logger.warning("wanted.parse_error", error=str(e))
 
+        except httpx.TimeoutException as e:
+            raise CrawlerTimeoutError("wanted", f"API 응답 타임아웃: {e}") from e
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code in (403, 429):
+                raise CrawlerBlockedError(
+                    "wanted", f"접근 차단 ({e.response.status_code}): {e}"
+                ) from e
+            logger.error("wanted.http_error", status=e.response.status_code, error=str(e))
+        except (CrawlerTimeoutError, CrawlerBlockedError):
+            raise
         except Exception as e:
-            logger.error("wanted.crawl_error", error=str(e))
+            logger.error("wanted.crawl_error", error=str(e), error_type=type(e).__name__)
 
         logger.info("wanted.crawl_done", keyword=keyword, count=len(listings))
         return listings
@@ -89,9 +101,13 @@ class WantedCrawler(BaseCrawler):
             price=salary_min if isinstance(salary_min, int) else 0,
             description=item.get("body", ""),
             url=f"{self.base_url}/wd/{job_id}",
-            images=[company.get("logo_img", {}).get("origin", "")] if company.get("logo_img") else [],
+            images=(
+                [company.get("logo_img", {}).get("origin", "")]
+                if company.get("logo_img")
+                else []
+            ),
             location=location,
-            posted_at=datetime.now(timezone.utc),
+            posted_at=datetime.now(UTC),
             seller_info={
                 "company": company_name,
                 "industry": company.get("industry_name", ""),

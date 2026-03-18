@@ -1,10 +1,15 @@
 __pycache__/
 *.pyc
 .env
+.env.local
 data/
 *.db
+logs/
 .venv/
 dist/
 *.egg-info/
 .ruff_cache/
 .pytest_cache/
+htmlcov/
+coverage.xml
+.coverage

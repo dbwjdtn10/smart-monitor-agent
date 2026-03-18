@@ -1,6 +1,6 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, Integer, String, ForeignKey
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -21,7 +21,7 @@ class Listing(Base):
     location: Mapped[str] = mapped_column(String(200), default="")
     posted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     crawled_at: Mapped[datetime] = mapped_column(
-        DateTime, default=lambda: datetime.now(timezone.utc)
+        DateTime, default=lambda: datetime.now(UTC)
     )
     deal_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
     market_price_estimate: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -54,6 +54,6 @@ class NotificationLog(Base):
         Integer, ForeignKey("user_filters.id"), nullable=True
     )
     sent_at: Mapped[datetime] = mapped_column(
-        DateTime, default=lambda: datetime.now(timezone.utc)
+        DateTime, default=lambda: datetime.now(UTC)
     )
     channel: Mapped[str] = mapped_column(String(20))  # "telegram" | "discord"

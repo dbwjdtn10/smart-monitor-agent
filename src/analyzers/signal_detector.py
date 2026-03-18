@@ -1,5 +1,5 @@
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import structlog
 
@@ -34,7 +34,7 @@ class SignalDetector:
         # 등록 시간 기반 신선도
         freshness_minutes = None
         if listing.posted_at:
-            delta = datetime.now(timezone.utc) - listing.posted_at
+            delta = datetime.now(UTC) - listing.posted_at
             freshness_minutes = delta.total_seconds() / 60
 
         is_fresh = freshness_minutes is not None and freshness_minutes <= 30

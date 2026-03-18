@@ -1,7 +1,7 @@
 from src.usecases.base import BaseUseCase
-from src.usecases.used_goods import UsedGoodsUseCase
 from src.usecases.job_posting import JobPostingUseCase
 from src.usecases.price_tracker import PriceTrackerUseCase
+from src.usecases.used_goods import UsedGoodsUseCase
 
 USECASE_REGISTRY: dict[str, type[BaseUseCase]] = {
     "used_goods": UsedGoodsUseCase,

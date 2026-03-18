@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from src.analyzers.deal_scorer import DealScore
 from src.crawlers.base import RawListing
@@ -26,7 +26,7 @@ class TestBaseNotifier:
             description="급처분합니다",
             url="https://www.daangn.com/articles/123",
             location="서울 강남구",
-            posted_at=datetime(2024, 1, 15, 10, 30, tzinfo=timezone.utc),
+            posted_at=datetime(2024, 1, 15, 10, 30, tzinfo=UTC),
         )
         score = DealScore(
             score=92,

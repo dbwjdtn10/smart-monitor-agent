@@ -12,18 +12,15 @@ from src.analyzers.deal_scorer import DealScorer
 from src.analyzers.dedup import DedupFilter
 from src.analyzers.signal_detector import SignalDetector
 from src.config import settings
+from src.exceptions import ConfigurationError
+from src.health import HealthCheck, PipelineTimer
+from src.logging_config import setup_from_env
 from src.notifiers.telegram import TelegramNotifier
 from src.storage.repository import Repository
 from src.telegram_commands import TelegramCommandHandler
 from src.usecases import get_usecase
 
-structlog.configure(
-    processors=[
-        structlog.processors.TimeStamper(fmt="iso"),
-        structlog.processors.add_log_level,
-        structlog.dev.ConsoleRenderer(),
-    ]
-)
+setup_from_env()
 
 logger = structlog.get_logger()
 
@@ -41,6 +38,7 @@ class MonitoringBot:
         )
         self.notifier = TelegramNotifier()
         self.crawlers = self.usecase.get_crawlers()
+        self.health = HealthCheck(bot_mode=self.usecase.mode)
 
         logger.info("bot.mode", mode=self.usecase.mode, name=self.usecase.name)
 
@@ -52,81 +50,127 @@ class MonitoringBot:
 
     async def run_pipeline(self) -> None:
         logger.info("pipeline.start", mode=self.usecase.mode)
+        timer = PipelineTimer()
+        crawled_count = 0
+        notified_count = 0
 
-        # 1. 크롤링
-        all_listings = []
-        tasks = []
-        for crawler in self.crawlers:
-            for keyword in settings.keywords_list:
-                for region in settings.regions_list:
-                    tasks.append(crawler.fetch_listings(keyword, region))
+        try:
+            with timer:
+                # 1. 크롤링
+                all_listings = []
+                tasks = []
+                for crawler in self.crawlers:
+                    for keyword in settings.keywords_list:
+                        for region in settings.regions_list:
+                            tasks.append(crawler.fetch_listings(keyword, region))
 
-        results = await asyncio.gather(*tasks, return_exceptions=True)
-        for result in results:
-            if isinstance(result, Exception):
-                logger.error("pipeline.crawl_error", error=str(result))
-            else:
-                all_listings.extend(result)
+                results = await asyncio.gather(*tasks, return_exceptions=True)
+                for result in results:
+                    if isinstance(result, Exception):
+                        logger.error(
+                            "pipeline.crawl_error",
+                            error=str(result),
+                            error_type=type(result).__name__,
+                        )
+                    else:
+                        all_listings.extend(result)
 
-        logger.info("pipeline.crawled", total=len(all_listings))
+                crawled_count = len(all_listings)
+                logger.info("pipeline.crawled", total=crawled_count)
 
-        if not all_listings:
-            logger.info("pipeline.no_listings")
-            return
+                if not all_listings:
+                    logger.info("pipeline.no_listings")
+                    self.health.metrics.record_success(timer.duration, 0, 0)
+                    return
 
-        # 2. 중복 필터링
-        new_listings = self.dedup.filter_new(all_listings)
-        if not new_listings:
-            logger.info("pipeline.all_duplicates")
-            return
+                # 2. 중복 필터링
+                new_listings = self.dedup.filter_new(all_listings)
+                if not new_listings:
+                    logger.info("pipeline.all_duplicates")
+                    self.health.metrics.record_success(timer.duration, crawled_count, 0)
+                    return
 
-        # 3. 시그널 탐지
-        candidates = []
-        for listing in new_listings:
-            signals = self.signal_detector.detect_signals(listing)
-            if signals["signal_score"] >= self.usecase.min_signal_score:
-                candidates.append((listing, signals))
+                # 3. 시그널 탐지
+                candidates = []
+                for listing in new_listings:
+                    signals = self.signal_detector.detect_signals(listing)
+                    if signals["signal_score"] >= self.usecase.min_signal_score:
+                        candidates.append((listing, signals))
 
-        logger.info("pipeline.candidates", count=len(candidates))
+                logger.info("pipeline.candidates", count=len(candidates))
 
-        if not candidates:
-            for listing in new_listings:
-                await self.repo.save_listing(listing)
-            return
+                if not candidates:
+                    for listing in new_listings:
+                        await self.repo.save_listing(listing)
+                    self.health.metrics.record_success(
+                        timer.duration, crawled_count, 0
+                    )
+                    return
 
-        # 4. AI 분석
-        candidate_listings = [c[0] for c in candidates]
-        scores = await self.scorer.score_batch(candidate_listings)
+                # 4. AI 분석
+                candidate_listings = [c[0] for c in candidates]
+                scores = await self.scorer.score_batch(candidate_listings)
 
-        # 5. 저장 + 알림
-        for (listing, signals), score in zip(candidates, scores):
-            score.tags = list(set(score.tags + signals.get("tags", [])))
-            db_listing = await self.repo.save_listing(listing, score)
+                # 5. 저장 + 알림
+                for (listing, signals), score in zip(candidates, scores, strict=True):
+                    score.tags = list(set(score.tags + signals.get("tags", [])))
+                    db_listing = await self.repo.save_listing(listing, score)
 
-            if (
-                score.score >= settings.min_deal_score
-                and score.discount_rate >= settings.min_discount_rate
-            ):
-                # 유즈케이스별 메시지 포맷
-                message = self.usecase.format_alert(listing, score)
-                await self._notify_admin(listing, score, db_listing.id, message)
-                await self._notify_matched_users(listing, score, db_listing, message)
+                    if (
+                        score.score >= settings.min_deal_score
+                        and score.discount_rate >= settings.min_discount_rate
+                    ):
+                        message = self.usecase.format_alert(listing, score)
+                        success = await self._notify_admin(
+                            listing, score, db_listing.id, message
+                        )
+                        if success:
+                            notified_count += 1
+                        await self._notify_matched_users(
+                            listing, score, db_listing, message
+                        )
 
-        # 시그널 미달 매물도 저장
-        signaled_ids = {c[0].id for c in candidates}
-        for listing in new_listings:
-            if listing.id not in signaled_ids:
-                await self.repo.save_listing(listing)
+                # 시그널 미달 매물도 저장
+                signaled_ids = {c[0].id for c in candidates}
+                for listing in new_listings:
+                    if listing.id not in signaled_ids:
+                        await self.repo.save_listing(listing)
 
-        logger.info("pipeline.done")
+            self.health.metrics.record_success(
+                timer.duration, crawled_count, notified_count
+            )
+            logger.info(
+                "pipeline.done",
+                duration=f"{timer.duration:.1f}s",
+                crawled=crawled_count,
+                notified=notified_count,
+            )
 
-    async def _notify_admin(self, listing, score, listing_id: int, message: str) -> None:
+        except Exception as e:
+            self.health.metrics.record_failure(timer.duration, str(e))
+            logger.error(
+                "pipeline.failed",
+                error=str(e),
+                error_type=type(e).__name__,
+                consecutive_failures=self.health.metrics.consecutive_failures,
+            )
+
+    async def _notify_admin(
+        self, listing, score, listing_id: int, message: str
+    ) -> bool:
         success = await self.notifier.send_deal_alert(listing, score, message=message)
         if success:
             await self.repo.mark_notified(listing_id, channel="telegram")
-            logger.info("pipeline.admin_notified", title=listing.title[:30], score=score.score)
+            logger.info(
+                "pipeline.admin_notified",
+                title=listing.title[:30],
+                score=score.score,
+            )
+        return success
 
-    async def _notify_matched_users(self, listing, score, db_listing, message: str) -> None:
+    async def _notify_matched_users(
+        self, listing, score, db_listing, message: str
+    ) -> None:
         active_filters = await self.repo.get_active_filters()
         bot = Bot(token=settings.telegram_bot_token)
 
@@ -158,12 +202,19 @@ class MonitoringBot:
 
 
 async def main() -> None:
+    # Startup validation
+    try:
+        settings.validate_or_raise()
+    except ConfigurationError as e:
+        logger.error("startup.config_error", error=str(e))
+        sys.exit(1)
+
     bot = MonitoringBot()
     await bot.init()
 
     # Telegram 봇 앱
     telegram_app = Application.builder().token(settings.telegram_bot_token).build()
-    cmd_handler = TelegramCommandHandler(bot.repo)
+    cmd_handler = TelegramCommandHandler(bot.repo, health=bot.health)
     cmd_handler.register(telegram_app)
 
     mode_name = bot.usecase.name
@@ -213,10 +264,14 @@ async def main() -> None:
     try:
         await stop_event.wait()
     finally:
+        logger.info("bot.shutting_down")
         await telegram_app.updater.stop()
         await telegram_app.stop()
         await telegram_app.shutdown()
         scheduler.shutdown()
+        await bot.notifier.send_text(
+            f"🛑 모니터링 봇 종료\n{bot.health.format_status_message()}"
+        )
         await bot.shutdown()
 
 
